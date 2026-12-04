@@ -89,3 +89,7 @@ UpgradeLog*.XML
 UpgradeLog*.htm
 ServiceFabricBackup/
 *.rptproj.bak
+
+# Local .NET SDK install
+.dotnet/
+dotnet-install.ps1

@@ -963,7 +963,11 @@
             </Style>
 
             <Style x:Key="WinCtrlBtn" TargetType="Button">
-                <Setter Property="Background" Value="Transparent" />
+                <Setter Property="Background">
+                    <Setter.Value>
+                        <SolidColorBrush Color="#001A1A1A" />
+                    </Setter.Value>
+                </Setter>
                 <Setter Property="BorderThickness" Value="0" />
                 <Setter Property="Cursor" Value="Hand" />
                 <Setter Property="Width" Value="46" />
@@ -982,7 +986,26 @@
                 </Setter>
                 <Style.Triggers>
                     <Trigger Property="IsMouseOver" Value="True">
-                        <Setter Property="Background" Value="#FF2A2A2A" />
+                        <Trigger.EnterActions>
+                            <BeginStoryboard>
+                                <Storyboard>
+                                    <ColorAnimation
+                                        Storyboard.TargetProperty="Background.(SolidColorBrush.Color)"
+                                        To="#FF2A2A2A"
+                                        Duration="0:0:0.15" />
+                                </Storyboard>
+                            </BeginStoryboard>
+                        </Trigger.EnterActions>
+                        <Trigger.ExitActions>
+                            <BeginStoryboard>
+                                <Storyboard>
+                                    <ColorAnimation
+                                        Storyboard.TargetProperty="Background.(SolidColorBrush.Color)"
+                                        To="#002A2A2A"
+                                        Duration="0:0:0.15" />
+                                </Storyboard>
+                            </BeginStoryboard>
+                        </Trigger.ExitActions>
                     </Trigger>
                 </Style.Triggers>
             </Style>
@@ -991,9 +1014,46 @@
                 x:Key="CloseBtn"
                 BasedOn="{StaticResource WinCtrlBtn}"
                 TargetType="Button">
+                <Setter Property="Background">
+                    <Setter.Value>
+                        <SolidColorBrush Color="#00FF4444" />
+                    </Setter.Value>
+                </Setter>
+                <Setter Property="Foreground">
+                    <Setter.Value>
+                        <SolidColorBrush Color="#FFAAAAAA" />
+                    </Setter.Value>
+                </Setter>
                 <Style.Triggers>
                     <Trigger Property="IsMouseOver" Value="True">
-                        <Setter Property="Background" Value="{StaticResource Danger}" />
+                        <Trigger.EnterActions>
+                            <BeginStoryboard>
+                                <Storyboard>
+                                    <ColorAnimation
+                                        Storyboard.TargetProperty="Background.(SolidColorBrush.Color)"
+                                        To="#FFFF4444"
+                                        Duration="0:0:0.15" />
+                                    <ColorAnimation
+                                        Storyboard.TargetProperty="Foreground.(SolidColorBrush.Color)"
+                                        To="#FFFFFFFF"
+                                        Duration="0:0:0.15" />
+                                </Storyboard>
+                            </BeginStoryboard>
+                        </Trigger.EnterActions>
+                        <Trigger.ExitActions>
+                            <BeginStoryboard>
+                                <Storyboard>
+                                    <ColorAnimation
+                                        Storyboard.TargetProperty="Background.(SolidColorBrush.Color)"
+                                        To="#00FF4444"
+                                        Duration="0:0:0.15" />
+                                    <ColorAnimation
+                                        Storyboard.TargetProperty="Foreground.(SolidColorBrush.Color)"
+                                        To="#FFAAAAAA"
+                                        Duration="0:0:0.15" />
+                                </Storyboard>
+                            </BeginStoryboard>
+                        </Trigger.ExitActions>
                     </Trigger>
                 </Style.Triggers>
             </Style>
@@ -1281,22 +1341,36 @@
                     Grid.Column="0"
                     VerticalAlignment="Center"
                     Orientation="Horizontal">
-                    <Border
+                    <!-- Vector icon designed with Gemini 4 Hydrogen (Antigravity) -->
+                    <Grid
                         Width="40"
                         Height="40"
-                        Margin="0,2,16,0"
-                        Background="{StaticResource Accent}"
-                        CornerRadius="8">
-                        <TextBlock
-                            Margin="0,2,0,0"
-                            HorizontalAlignment="Center"
-                            VerticalAlignment="Center"
-                            FontFamily="Arial"
-                            FontSize="26"
-                            FontWeight="Bold"
-                            Foreground="{StaticResource DarkBg}"
-                            Text="G" />
-                    </Border>
+                        Margin="0,2,16,0">
+                        <Border
+                            Background="#FF161B18"
+                            BorderBrush="#FF2B3830"
+                            BorderThickness="1"
+                            CornerRadius="9">
+                            <Viewbox Margin="6">
+                                <Canvas Width="128" Height="128">
+                                    <Path
+                                        Data="M90.5,41.5 A34,34 0 1,0 96.2,74 L96.2,63 L66,63"
+                                        StrokeEndLineCap="Round"
+                                        StrokeLineJoin="Round"
+                                        StrokeStartLineCap="Round"
+                                        StrokeThickness="15">
+                                        <Path.Stroke>
+                                            <LinearGradientBrush StartPoint="0.2,0.15" EndPoint="0.85,0.85">
+                                                <GradientStop Offset="0" Color="#FF86EFAC" />
+                                                <GradientStop Offset="0.5" Color="#FF4ADE80" />
+                                                <GradientStop Offset="1" Color="#FF22C55E" />
+                                            </LinearGradientBrush>
+                                        </Path.Stroke>
+                                    </Path>
+                                </Canvas>
+                            </Viewbox>
+                        </Border>
+                    </Grid>
                     <StackPanel Margin="0,0,0,2" VerticalAlignment="Center">
                         <TextBlock
                             FontSize="20"
@@ -1408,7 +1482,7 @@
                                     Width="14"
                                     Height="14"
                                     Data="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"
-                                    Fill="{StaticResource TextSecond}"
+                                    Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
                                     Stretch="Uniform" />
                             </Button>
                         </StackPanel>

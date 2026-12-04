@@ -1066,6 +1066,7 @@ public partial class MainWindow
                 _config = ConfigService.Load();
                 SanitizeApiKey(_config);
                 SearchService.SetApiKey(_config.SteamApiKey);
+                _ = SearchService.PrefetchAsync(_config);
                 _profileController.Config = _config;
                 GreenLumaVersionPromptService.EnsureConfirmed(_config);
                 UpdateStatus();
