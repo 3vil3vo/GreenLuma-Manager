@@ -963,7 +963,11 @@
             </Style>
 
             <Style x:Key="WinCtrlBtn" TargetType="Button">
-                <Setter Property="Background" Value="Transparent" />
+                <Setter Property="Background">
+                    <Setter.Value>
+                        <SolidColorBrush Color="#001A1A1A" />
+                    </Setter.Value>
+                </Setter>
                 <Setter Property="BorderThickness" Value="0" />
                 <Setter Property="Cursor" Value="Hand" />
                 <Setter Property="Width" Value="46" />
@@ -982,7 +986,26 @@
                 </Setter>
                 <Style.Triggers>
                     <Trigger Property="IsMouseOver" Value="True">
-                        <Setter Property="Background" Value="#FF2A2A2A" />
+                        <Trigger.EnterActions>
+                            <BeginStoryboard>
+                                <Storyboard>
+                                    <ColorAnimation
+                                        Storyboard.TargetProperty="Background.(SolidColorBrush.Color)"
+                                        To="#FF2A2A2A"
+                                        Duration="0:0:0.15" />
+                                </Storyboard>
+                            </BeginStoryboard>
+                        </Trigger.EnterActions>
+                        <Trigger.ExitActions>
+                            <BeginStoryboard>
+                                <Storyboard>
+                                    <ColorAnimation
+                                        Storyboard.TargetProperty="Background.(SolidColorBrush.Color)"
+                                        To="#002A2A2A"
+                                        Duration="0:0:0.15" />
+                                </Storyboard>
+                            </BeginStoryboard>
+                        </Trigger.ExitActions>
                     </Trigger>
                 </Style.Triggers>
             </Style>
@@ -991,9 +1014,46 @@
                 x:Key="CloseBtn"
                 BasedOn="{StaticResource WinCtrlBtn}"
                 TargetType="Button">
+                <Setter Property="Background">
+                    <Setter.Value>
+                        <SolidColorBrush Color="#001A1A1A" />
+                    </Setter.Value>
+                </Setter>
+                <Setter Property="Foreground">
+                    <Setter.Value>
+                        <SolidColorBrush Color="#FFAAAAAA" />
+                    </Setter.Value>
+                </Setter>
                 <Style.Triggers>
                     <Trigger Property="IsMouseOver" Value="True">
-                        <Setter Property="Background" Value="{StaticResource Danger}" />
+                        <Trigger.EnterActions>
+                            <BeginStoryboard>
+                                <Storyboard>
+                                    <ColorAnimation
+                                        Storyboard.TargetProperty="Background.(SolidColorBrush.Color)"
+                                        To="#FF1A1A1A"
+                                        Duration="0:0:0.15" />
+                                    <ColorAnimation
+                                        Storyboard.TargetProperty="Foreground.(SolidColorBrush.Color)"
+                                        To="#FFFF4444"
+                                        Duration="0:0:0.15" />
+                                </Storyboard>
+                            </BeginStoryboard>
+                        </Trigger.EnterActions>
+                        <Trigger.ExitActions>
+                            <BeginStoryboard>
+                                <Storyboard>
+                                    <ColorAnimation
+                                        Storyboard.TargetProperty="Background.(SolidColorBrush.Color)"
+                                        To="#001A1A1A"
+                                        Duration="0:0:0.15" />
+                                    <ColorAnimation
+                                        Storyboard.TargetProperty="Foreground.(SolidColorBrush.Color)"
+                                        To="#FFAAAAAA"
+                                        Duration="0:0:0.15" />
+                                </Storyboard>
+                            </BeginStoryboard>
+                        </Trigger.ExitActions>
                     </Trigger>
                 </Style.Triggers>
             </Style>
@@ -1408,7 +1468,7 @@
                                     Width="14"
                                     Height="14"
                                     Data="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"
-                                    Fill="{StaticResource TextSecond}"
+                                    Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
                                     Stretch="Uniform" />
                             </Button>
                         </StackPanel>
