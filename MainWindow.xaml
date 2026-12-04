@@ -1016,7 +1016,7 @@
                 TargetType="Button">
                 <Setter Property="Background">
                     <Setter.Value>
-                        <SolidColorBrush Color="#001A1A1A" />
+                        <SolidColorBrush Color="#00FF4444" />
                     </Setter.Value>
                 </Setter>
                 <Setter Property="Foreground">
@@ -1031,11 +1031,11 @@
                                 <Storyboard>
                                     <ColorAnimation
                                         Storyboard.TargetProperty="Background.(SolidColorBrush.Color)"
-                                        To="#FF1A1A1A"
+                                        To="#FFFF4444"
                                         Duration="0:0:0.15" />
                                     <ColorAnimation
                                         Storyboard.TargetProperty="Foreground.(SolidColorBrush.Color)"
-                                        To="#FFFF4444"
+                                        To="#FFFFFFFF"
                                         Duration="0:0:0.15" />
                                 </Storyboard>
                             </BeginStoryboard>
@@ -1045,7 +1045,7 @@
                                 <Storyboard>
                                     <ColorAnimation
                                         Storyboard.TargetProperty="Background.(SolidColorBrush.Color)"
-                                        To="#001A1A1A"
+                                        To="#00FF4444"
                                         Duration="0:0:0.15" />
                                     <ColorAnimation
                                         Storyboard.TargetProperty="Foreground.(SolidColorBrush.Color)"
