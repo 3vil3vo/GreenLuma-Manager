@@ -1,5 +1,6 @@
-﻿using System.Collections.Concurrent;
+using System.Collections.Concurrent;
 using System.Net;
+using System.Net.Http;
 using System.Reflection;
 using System.Text.Json;
 using GreenLuma_Manager.Models;
@@ -74,14 +75,19 @@ public class SearchService
     private const int StoreApiMaxPerCall = 20;
 
     private static readonly TimeSpan AppListFetchWait = TimeSpan.FromSeconds(4);
+    private static readonly TimeSpan ModernRetryCooldown = TimeSpan.FromMinutes(1);
     private static string _steamApiKey = string.Empty;
     private static List<SteamApp>? _appListCache;
+    private static List<SteamApp>? _legacyAppListCache;
     private static readonly SemaphoreSlim AppListLock = new(1, 1);
     private static readonly SemaphoreSlim LegacyAppListLock = new(1, 1);
+    private static readonly object FetchStartLock = new();
     private static readonly ConcurrentDictionary<string, GameDetails> DetailsCache = new();
     private static DateTime _cacheExpiry = DateTime.MinValue;
+    private static DateTime _nextModernRetryAt = DateTime.MinValue;
     private static readonly TimeSpan CacheDuration = TimeSpan.FromHours(24);
     private static volatile bool _isPrefetching;
+    private static volatile bool _modernAppListLoaded;
     private static Task? _appListFetchTask;
     private static readonly TimeSpan StoreApiMinInterval = TimeSpan.FromMilliseconds(350);
     private static readonly TimeSpan StoreApiRateLimitBackoff = TimeSpan.FromSeconds(60);
@@ -90,13 +96,24 @@ public class SearchService
 
     public static void SetApiKey(string? apiKey)
     {
-        _steamApiKey = apiKey ?? string.Empty;
+        var normalized = apiKey ?? string.Empty;
+        if (normalized == _steamApiKey) return;
+
+        _steamApiKey = normalized;
+        _cacheExpiry = DateTime.MinValue;
+        _modernAppListLoaded = false;
+        _nextModernRetryAt = DateTime.MinValue;
+
+        foreach (var key in SteamApiCache.Cache.Keys)
+            if (key.StartsWith("search:", StringComparison.Ordinal))
+                SteamApiCache.Cache.TryRemove(key, out _);
     }
 
     public static string? LookupAppName(string appId)
     {
-        if (_appListCache == null) return null;
-        var app = _appListCache.Find(a => a.AppId == appId);
+        var list = _appListCache ?? _legacyAppListCache;
+        if (list == null) return null;
+        var app = list.Find(a => a.AppId == appId);
         return app?.Name;
     }
 
@@ -108,10 +125,10 @@ public class SearchService
         if (string.IsNullOrWhiteSpace(_steamApiKey))
             return await GetLegacyAppListAsync(ct).ConfigureAwait(false);
 
-        var fetchTask = _isPrefetching && _appListFetchTask != null
-            ? _appListFetchTask
-            : StartAppListFetch();
+        if (_appListCache != null && DateTime.UtcNow < _nextModernRetryAt)
+            return _appListCache;
 
+        var fetchTask = StartAppListFetch();
         var legacyTask = GetLegacyAppListAsync(ct);
 
         var completed = await Task.WhenAny(fetchTask, Task.Delay(AppListFetchWait, ct)).ConfigureAwait(false);
@@ -123,39 +140,43 @@ public class SearchService
 
     private static Task StartAppListFetch()
     {
-        _isPrefetching = true;
-        var task = Task.Run(async () =>
+        lock (FetchStartLock)
         {
-            try
+            if (_isPrefetching && _appListFetchTask != null && !_appListFetchTask.IsCompleted)
+                return _appListFetchTask;
+
+            _isPrefetching = true;
+            var task = Task.Run(async () =>
             {
-                await GetAppListAsync().ConfigureAwait(false);
-            }
-            finally
-            {
-                _isPrefetching = false;
-            }
-        });
-        _appListFetchTask = task;
-        return task;
+                try
+                {
+                    await GetAppListAsync().ConfigureAwait(false);
+                }
+                finally
+                {
+                    _isPrefetching = false;
+                }
+            });
+            _appListFetchTask = task;
+            return task;
+        }
     }
 
     private static async Task<List<SteamApp>> GetLegacyAppListAsync(CancellationToken ct = default)
     {
-        if (_appListCache != null) return _appListCache;
+        if (_legacyAppListCache != null) return _legacyAppListCache;
 
         await LegacyAppListLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            if (_appListCache != null) return _appListCache;
-            var legacy = await FetchLegacyAppListAsync(ct).ConfigureAwait(false);
-            if (_appListCache == null)
-                _appListCache = legacy;
-            return _appListCache;
+            if (_legacyAppListCache != null) return _legacyAppListCache;
+            _legacyAppListCache = await FetchLegacyAppListAsync(ct).ConfigureAwait(false);
+            return _legacyAppListCache;
         }
         catch (Exception ex)
         {
             Logger.Error(ex, "SearchService.GetLegacyAppList");
-            return _appListCache ?? [];
+            return _legacyAppListCache ?? [];
         }
         finally
         {
@@ -174,21 +195,43 @@ public class SearchService
             if (_appListCache != null && DateTime.Now < _cacheExpiry)
                 return;
 
-            var legacyTask = _appListCache != null
-                ? Task.FromResult(_appListCache)
-                : FetchLegacyAppListAsync(ct);
-            var modernTask = string.IsNullOrWhiteSpace(_steamApiKey)
-                ? Task.FromResult(new List<SteamApp>())
-                : FetchModernAppListAsync(_steamApiKey, ct);
+            var legacyTask = GetLegacyAppListAsync(ct);
+            var hasApiKey = !string.IsNullOrWhiteSpace(_steamApiKey);
+            var modernTask = hasApiKey
+                ? FetchModernAppListAsync(_steamApiKey, ct)
+                : Task.FromResult((Apps: new List<SteamApp>(), Completed: false));
 
             await Task.WhenAll(legacyTask, modernTask).ConfigureAwait(false);
 
-            _appListCache = MergeAppLists(legacyTask.Result, modernTask.Result);
-            _cacheExpiry = DateTime.Now.Add(CacheDuration);
+            if (!hasApiKey)
+            {
+                _appListCache = legacyTask.Result;
+                _modernAppListLoaded = false;
+                _cacheExpiry = DateTime.Now.Add(CacheDuration);
+                return;
+            }
+
+            var (modernApps, completed) = modernTask.Result;
+            if (completed && modernApps.Count > 0)
+            {
+                _appListCache = MergeAppLists(legacyTask.Result, modernApps);
+                _modernAppListLoaded = true;
+                _cacheExpiry = DateTime.Now.Add(CacheDuration);
+                _nextModernRetryAt = DateTime.MinValue;
+            }
+            else
+            {
+                _appListCache = modernApps.Count > 0
+                    ? MergeAppLists(legacyTask.Result, modernApps)
+                    : _appListCache ?? legacyTask.Result;
+                _modernAppListLoaded = false;
+                _nextModernRetryAt = DateTime.UtcNow.Add(ModernRetryCooldown);
+            }
         }
         catch (Exception ex)
         {
             Logger.Error(ex, "SearchService.GetAppList");
+            _nextModernRetryAt = DateTime.UtcNow.Add(ModernRetryCooldown);
         }
         finally
         {
@@ -228,7 +271,36 @@ public class SearchService
         return results;
     }
 
-    private static async Task<List<SteamApp>> FetchModernAppListAsync(string apiKey, CancellationToken ct)
+    private static async Task<string> FetchAppListPageAsync(string url, CancellationToken ct)
+    {
+        const int maxAttempts = 3;
+        for (var attempt = 1; attempt <= maxAttempts; attempt++)
+        {
+            try
+            {
+                return await HttpClientProvider.SteamAppList.GetStringAsync(url, ct).ConfigureAwait(false);
+            }
+            catch (HttpRequestException ex) when (
+                ex.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden ||
+                attempt == maxAttempts ||
+                ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (TaskCanceledException) when (!ct.IsCancellationRequested && attempt < maxAttempts)
+            {
+                await Task.Delay(500 * attempt, ct).ConfigureAwait(false);
+            }
+            catch (HttpRequestException) when (attempt < maxAttempts && !ct.IsCancellationRequested)
+            {
+                await Task.Delay(500 * attempt, ct).ConfigureAwait(false);
+            }
+        }
+
+        throw new InvalidOperationException("Unreachable");
+    }
+
+    private static async Task<(List<SteamApp> Apps, bool Completed)> FetchModernAppListAsync(string apiKey, CancellationToken ct)
     {
         var results = new List<SteamApp>();
         try
@@ -239,12 +311,12 @@ public class SearchService
                 var url =
                     $"{SteamStoreApiUrl}?key={Uri.EscapeDataString(apiKey)}&include_games=true&include_dlc=true&include_software=true&include_videos=true&include_hardware=true&max_results={AppListPageSize}&last_appid={lastAppId}";
 
-                var response = await HttpClientProvider.Default.GetStringAsync(url, ct).ConfigureAwait(false);
+                var response = await FetchAppListPageAsync(url, ct).ConfigureAwait(false);
                 using var doc = JsonDocument.Parse(response);
                 var root = doc.RootElement;
 
-                if (!root.TryGetProperty("response", out var responseElem)) break;
-                if (!responseElem.TryGetProperty("apps", out var apps)) break;
+                if (!root.TryGetProperty("response", out var responseElem)) return (results, false);
+                if (!responseElem.TryGetProperty("apps", out var apps)) return (results, false);
 
                 var hasApps = false;
                 foreach (var app in apps.EnumerateArray())
@@ -271,13 +343,14 @@ public class SearchService
                 else
                     break;
             }
+
+            return (results, true);
         }
         catch (Exception ex)
         {
             Logger.Error(ex, "SearchService.FetchModernAppList");
+            return (results, false);
         }
-
-        return results;
     }
 
     private static List<SteamApp> MergeAppLists(List<SteamApp> legacy, List<SteamApp> modern)
@@ -321,11 +394,13 @@ public class SearchService
         try
         {
             var queryLower = query.ToLower();
-            var cacheKey = $"search:{queryLower}:{maxResults}";
+            var isNumeric = uint.TryParse(query, out _);
+            var scope = _modernAppListLoaded ? "full" : "legacy";
+            var cacheKey = $"search:{scope}:{queryLower}:{maxResults}";
 
             var cached = await SteamApiCache.GetOrAddAsync(cacheKey, async () =>
             {
-                if (uint.TryParse(query, out _))
+                if (isNumeric)
                 {
                     var detailsMap = await FetchGameDetailsBatchAsync([query]).ConfigureAwait(false);
                     if (detailsMap.TryGetValue(query, out var details) &&
@@ -341,21 +416,68 @@ public class SearchService
                                 IconUrl = string.Empty
                             }
                         ];
+
+                    var browseResults = await FetchStoreBrowseItemsAsync([query], ct).ConfigureAwait(false);
+                    if (browseResults.TryGetValue(query, out var browseName) &&
+                        !string.IsNullOrWhiteSpace(browseName))
+                        return
+                        [
+                            new Game
+                            {
+                                AppId = query,
+                                Name = browseName,
+                                Type = "Game",
+                                IconUrl = string.Empty
+                            }
+                        ];
                 }
 
                 var appList = await GetBestAvailableAppListAsync(ct).ConfigureAwait(false);
-                if (appList is not { Count: > 0 })
-                    return [];
+                var queryWords = queryLower.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                var matches = appList is { Count: > 0 }
+                    ? appList
+                        .Select(app => (app, score: CalculateScore(app.NameLower, queryLower, queryWords)))
+                        .Where(x => x.score > 0)
+                        .OrderByDescending(x => x.score)
+                        .ThenBy(x => x.app.Name.Length)
+                        .Take(maxResults)
+                        .Select(x => new Game { AppId = x.app.AppId, Name = x.app.Name, Type = "Game" })
+                        .ToList()
+                    : [];
 
-                return appList
-                    .Select(app => (app, score: CalculateScore(app.NameLower, queryLower)))
-                    .Where(x => x.score > 0)
-                    .OrderByDescending(x => x.score)
-                    .ThenBy(x => x.app.Name.Length)
-                    .Take(maxResults)
-                    .Select(x => new Game { AppId = x.app.AppId, Name = x.app.Name, Type = "Game" })
-                    .ToList();
+                if (isNumeric && appList is { Count: > 0 })
+                {
+                    var exactApp = appList.FirstOrDefault(app => app.AppId == query);
+                    if (exactApp != null)
+                    {
+                        matches.RemoveAll(g => g.AppId == query);
+                        matches.Insert(0, new Game { AppId = exactApp.AppId, Name = exactApp.Name, Type = "Game" });
+                        if (matches.Count > maxResults)
+                            matches.RemoveAt(matches.Count - 1);
+                    }
+                }
+                else if (!isNumeric && !_modernAppListLoaded)
+                {
+                    var storeMatches = await FetchStoreSearchAsync(query, ct).ConfigureAwait(false);
+                    if (storeMatches.Count > 0)
+                    {
+                        var seen = new HashSet<string>(matches.Select(m => m.AppId), StringComparer.Ordinal);
+                        var insertAt = 0;
+                        foreach (var sm in storeMatches)
+                        {
+                            if (seen.Add(sm.AppId))
+                                matches.Insert(insertAt++, sm);
+                        }
+                        if (matches.Count > maxResults)
+                            matches.RemoveRange(maxResults, matches.Count - maxResults);
+                    }
+                }
+
+                return matches;
             }).ConfigureAwait(false);
+
+            if (isNumeric && cached.Count == 0)
+                SteamApiCache.Cache.TryRemove(cacheKey, out _);
 
             return
             [
@@ -369,37 +491,33 @@ public class SearchService
         }
     }
 
-    private static int CalculateScore(string nameLower, string query)
+    private static int CalculateScore(string nameLower, string query, string[] queryWords)
     {
         if (string.IsNullOrEmpty(nameLower))
             return 0;
 
-        var score = 0;
-
         if (nameLower == query)
             return 10000;
 
-        if (nameLower.StartsWith(query))
+        var score = 0;
+        var span = nameLower.AsSpan();
+
+        if (span.StartsWith(query.AsSpan(), StringComparison.Ordinal))
             score += 5000;
 
-        var nameWords = nameLower.Split([' ', '-', ':', '_', '™', '®'], StringSplitOptions.RemoveEmptyEntries);
-        var queryWords = query.Split([' '], StringSplitOptions.RemoveEmptyEntries);
-
-        if (nameWords.Length > 0 && nameWords[0].StartsWith(query))
+        if (FirstWordStartsWith(span, query.AsSpan()))
             score += 3000;
 
-        var matchingWords = queryWords.Count(queryWord => nameWords.Any(w => w.StartsWith(queryWord)));
-
-        if (queryWords.Length > 1 && matchingWords == queryWords.Length)
+        if (queryWords.Length > 1 && AllQueryWordsMatch(span, queryWords))
             score += 2000;
 
-        if (nameLower.Contains(query))
+        if (span.Contains(query.AsSpan(), StringComparison.Ordinal))
             score += 1000;
 
         var lengthPenalty = Math.Min(900, Math.Max(0, (nameLower.Length - query.Length) * 20));
         score -= lengthPenalty;
 
-        if (HasWordBoundaryMatch(nameLower, query))
+        if (HasWordBoundaryMatch(span, query.AsSpan()))
             score += 500;
 
         if (ContainsAllCharsInOrder(nameLower, query))
@@ -408,10 +526,36 @@ public class SearchService
         return Math.Max(0, score);
     }
 
-    private static bool HasWordBoundaryMatch(string name, string query)
+    private static bool IsWordSeparator(char c) =>
+        c is ' ' or '-' or ':' or '_' or '™' or '®';
+
+    private static bool FirstWordStartsWith(ReadOnlySpan<char> name, ReadOnlySpan<char> query)
     {
-        var words = name.Split([' ', '-', ':', '_'], StringSplitOptions.RemoveEmptyEntries);
-        return words.Any(w => w.StartsWith(query));
+        var i = 0;
+        while (i < name.Length && IsWordSeparator(name[i])) i++;
+        return i < name.Length && name[i..].StartsWith(query, StringComparison.Ordinal);
+    }
+
+    private static bool AllQueryWordsMatch(ReadOnlySpan<char> name, string[] queryWords)
+    {
+        foreach (var qw in queryWords)
+            if (!HasWordBoundaryMatch(name, qw.AsSpan()))
+                return false;
+        return true;
+    }
+
+    private static bool HasWordBoundaryMatch(ReadOnlySpan<char> name, ReadOnlySpan<char> query)
+    {
+        var i = 0;
+        while (i < name.Length)
+        {
+            while (i < name.Length && IsWordSeparator(name[i])) i++;
+            if (i >= name.Length) break;
+            if (name[i..].StartsWith(query, StringComparison.Ordinal))
+                return true;
+            while (i < name.Length && !IsWordSeparator(name[i])) i++;
+        }
+        return false;
     }
 
     private static bool ContainsAllCharsInOrder(string text, string chars)
@@ -479,6 +623,9 @@ public class SearchService
                 foreach (var (appId, details) in batchResults)
                 {
                     var appIdStr = appId.ToString();
+                    if (string.IsNullOrWhiteSpace(details.Name) || details.Name == $"App {appIdStr}")
+                        continue;
+
                     results[appIdStr] = details;
 
                     var key = $"details:{appIdStr}";
@@ -539,6 +686,63 @@ public class SearchService
             var details = await FetchSingleAppDetailsAsync(appId).ConfigureAwait(false);
             if (details != null)
                 results[appId] = details;
+        }
+
+        return results;
+    }
+
+    private static async Task<List<Game>> FetchStoreSearchAsync(string query, CancellationToken ct)
+    {
+        var results = new List<Game>();
+        await StoreApiThrottle.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var wait = _storeApiAvailableAt - DateTime.UtcNow;
+            if (wait > TimeSpan.Zero)
+                await Task.Delay(wait, ct).ConfigureAwait(false);
+
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cts.CancelAfter(TimeSpan.FromSeconds(5));
+
+            var url = $"https://store.steampowered.com/api/storesearch/?term={Uri.EscapeDataString(query)}&l=english&cc=US";
+            using var response = await HttpClientProvider.Default.GetAsync(url, cts.Token).ConfigureAwait(false);
+
+            _storeApiAvailableAt = DateTime.UtcNow.Add(StoreApiMinInterval);
+
+            if (response.StatusCode == HttpStatusCode.TooManyRequests)
+            {
+                Logger.Warn("SearchService.FetchStoreSearch: rate limited, backing off");
+                _storeApiAvailableAt = DateTime.UtcNow.Add(StoreApiRateLimitBackoff);
+                return results;
+            }
+
+            if (!response.IsSuccessStatusCode)
+                return results;
+
+            var body = await response.Content.ReadAsStringAsync(cts.Token).ConfigureAwait(false);
+            using var doc = JsonDocument.Parse(body);
+            if (!doc.RootElement.TryGetProperty("items", out var items))
+                return results;
+
+            foreach (var item in items.EnumerateArray())
+            {
+                var id = item.TryGetProperty("id", out var idProp) ? idProp.ToString() : string.Empty;
+                var name = item.TryGetProperty("name", out var nameProp) ? nameProp.GetString() : null;
+                if (!string.IsNullOrWhiteSpace(id) && !string.IsNullOrWhiteSpace(name))
+                    results.Add(new Game { AppId = id, Name = name, Type = "Game", IconUrl = string.Empty });
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            Logger.Error(ex, $"SearchService.FetchStoreSearch: query={query}");
+        }
+        finally
+        {
+            StoreApiThrottle.Release();
         }
 
         return results;

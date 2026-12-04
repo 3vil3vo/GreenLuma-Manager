@@ -1341,22 +1341,36 @@
                     Grid.Column="0"
                     VerticalAlignment="Center"
                     Orientation="Horizontal">
-                    <Border
+                    <!-- Vector icon designed with Gemini 4 Hydrogen (Antigravity) -->
+                    <Grid
                         Width="40"
                         Height="40"
-                        Margin="0,2,16,0"
-                        Background="{StaticResource Accent}"
-                        CornerRadius="8">
-                        <TextBlock
-                            Margin="0,2,0,0"
-                            HorizontalAlignment="Center"
-                            VerticalAlignment="Center"
-                            FontFamily="Arial"
-                            FontSize="26"
-                            FontWeight="Bold"
-                            Foreground="{StaticResource DarkBg}"
-                            Text="G" />
-                    </Border>
+                        Margin="0,2,16,0">
+                        <Border
+                            Background="#FF161B18"
+                            BorderBrush="#FF2B3830"
+                            BorderThickness="1"
+                            CornerRadius="9">
+                            <Viewbox Margin="6">
+                                <Canvas Width="128" Height="128">
+                                    <Path
+                                        Data="M90.5,41.5 A34,34 0 1,0 96.2,74 L96.2,63 L66,63"
+                                        StrokeEndLineCap="Round"
+                                        StrokeLineJoin="Round"
+                                        StrokeStartLineCap="Round"
+                                        StrokeThickness="15">
+                                        <Path.Stroke>
+                                            <LinearGradientBrush StartPoint="0.2,0.15" EndPoint="0.85,0.85">
+                                                <GradientStop Offset="0" Color="#FF86EFAC" />
+                                                <GradientStop Offset="0.5" Color="#FF4ADE80" />
+                                                <GradientStop Offset="1" Color="#FF22C55E" />
+                                            </LinearGradientBrush>
+                                        </Path.Stroke>
+                                    </Path>
+                                </Canvas>
+                            </Viewbox>
+                        </Border>
+                    </Grid>
                     <StackPanel Margin="0,0,0,2" VerticalAlignment="Center">
                         <TextBlock
                             FontSize="20"
